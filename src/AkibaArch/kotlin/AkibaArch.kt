@@ -44,6 +44,12 @@ class AkibaArch(
 ) {
 
     override suspend fun startProcess() {
+        if (id < 0) {
+            // No binary row means no file to read a header from; saying so beats a
+            // database error about "#-1".
+            fail("This program has no binary bound to it, so there is no file to read a header from. Import the binary from Files to bind one.")
+            return
+        }
         val metadata = try {
             dbClient.getMetadata(id.toLong())
         } catch (e: Exception) {
