@@ -49,7 +49,9 @@ class ZeroTrimmer(
             val blocks = prog.memory.blocks.toList()
             blocks.forEach { removed += trimBlock(it.start) }
         } finally {
-            prog.endTransaction(tx, true)
+            // Nothing removed means nothing to keep: committing an empty edit marks the
+            // program changed and makes the caller save it for no reason.
+            prog.endTransaction(tx, removed > 0)
         }
         removedBytes = removed
         blocksLeft = prog.memory.blocks.size
@@ -63,6 +65,12 @@ class ZeroTrimmer(
 
     private fun trimBlock(start: Address): Long {
         val block = prog.memory.getBlock(start) ?: return 0
+        // Overlay blocks are a view the loader laid over other memory; Ghidra refuses to
+        // split them, and removing one would not free the bytes it shows.
+        if (block.isOverlay) return 0
+        // An uninitialised block (a .bss, a reserved range) has no bytes on disk to read
+        // and no bytes to free; dropping it would only erase where memory was.
+        if (!block.isInitialized) return 0
         val runs = zeroRuns(block.start, block.size, minRun())
         var removed = 0L
         // Back to front: cutting the tail never invalidates the addresses still to come.
