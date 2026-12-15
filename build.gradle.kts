@@ -62,6 +62,13 @@ val localModules = listOf(         // Register module metadata here: authors, ve
         briefDescription = "Drops long zero runs from a program's memory"
     ),
     ModuleMetadata(
+        moduleName = "ReadOnlyProbe",
+        mainClassPath = "org.iotsplab.akiba.process.ReadOnlyProbe",
+        authors = listOf("Akiba"),
+        version = "1.0",
+        briefDescription = "Read-only test module: reports a program's shape without changing it"
+    ),
+    ModuleMetadata(
         moduleName = "ArchChecker",
         mainClassPath = "org.iotsplab.akiba.process.ArchChecker",
         authors = listOf("Hornos3"),
