@@ -69,6 +69,13 @@ val localModules = listOf(         // Register module metadata here: authors, ve
         briefDescription = "Read-only test module: reports a program's shape without changing it"
     ),
     ModuleMetadata(
+        moduleName = "AutoAnalyzer",
+        mainClassPath = "org.iotsplab.akiba.process.AutoAnalyzer",
+        authors = listOf("Akiba"),
+        version = "1.0",
+        briefDescription = "Run Ghidra auto analysis, skipping programs already marked analyzed unless configured otherwise"
+    ),
+    ModuleMetadata(
         moduleName = "ArchChecker",
         mainClassPath = "org.iotsplab.akiba.process.ArchChecker",
         authors = listOf("Hornos3"),
