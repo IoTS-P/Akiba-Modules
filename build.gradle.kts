@@ -72,7 +72,7 @@ val localModules = listOf(         // Register module metadata here: authors, ve
         moduleName = "AutoAnalyzer",
         mainClassPath = "org.iotsplab.akiba.process.AutoAnalyzer",
         authors = listOf("Akiba"),
-        version = "1.0",
+        version = "1.1",
         briefDescription = "Run Ghidra auto analysis, skipping programs already marked analyzed unless configured otherwise"
     ),
     ModuleMetadata(

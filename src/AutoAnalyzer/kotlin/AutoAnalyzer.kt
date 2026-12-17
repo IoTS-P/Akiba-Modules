@@ -1,6 +1,8 @@
 package org.iotsplab.akiba.process
 
 import ghidra.app.plugin.core.analysis.AutoAnalysisManager
+import ghidra.app.plugin.prototype.analysis.AggressiveInstructionFinderAnalyzer
+import ghidra.app.plugin.prototype.analysis.ArmAggressiveInstructionFinderAnalyzer
 import ghidra.program.model.listing.Program
 import ghidra.program.util.GhidraProgramUtilities
 import org.apache.logging.log4j.Level
@@ -21,6 +23,21 @@ data class AutoAnalyzerConfig(
     var ignoreAnalyzedFlag: Boolean = false,
     /** Only log whether the program is marked analyzed; never touch the program. */
     var checkOnly: Boolean = false,
+    /**
+     * Run Ghidra's aggressive instruction finders (x86 "Aggressive Instruction Finder" and
+     * "ARM Aggressive Instruction Finder" when the program has those analyzer options).
+     *
+     * Ghidra disables the x86 finder by default because it can create a lot of bad code; a
+     * normal import enables it to discover entry points in firmware images. Set false to
+     * keep the analyzers off.
+     */
+    var aggressiveInstructionFinder: Boolean = true,
+)
+
+/** Names of the aggressive instruction finders, read from the analyzer classes themselves. */
+private val AGGRESSIVE_INSTRUCTION_FINDERS: List<String> = listOf(
+    AggressiveInstructionFinderAnalyzer().name,
+    ArmAggressiveInstructionFinderAnalyzer().name,
 )
 
 /**
@@ -55,7 +72,15 @@ class AutoAnalyzer(
         val alreadyAnalyzed = GhidraProgramUtilities.isAnalyzed(prog)
 
         if (conf.checkOnly) {
-            logger.info("AutoAnalyzer: '{}' analyzed={} (check only, nothing changed)", name, alreadyAnalyzed)
+            val options = prog.getOptions("Analyzers")
+            val current = AGGRESSIVE_INSTRUCTION_FINDERS
+                .filter { options.contains(it) }
+                .joinToString(", ") { "$it=${options.getBoolean(it, false)}" }
+            logger.info(
+                "AutoAnalyzer: '{}' analyzed={} aggressiveInstructionFinder={} current=[{}] " +
+                    "(check only, nothing changed)",
+                name, alreadyAnalyzed, conf.aggressiveInstructionFinder, current,
+            )
             return
         }
         if (alreadyAnalyzed && !conf.ignoreAnalyzedFlag) {
@@ -74,14 +99,23 @@ class AutoAnalyzer(
             name, functionsBefore, alreadyAnalyzed,
         )
 
-        // Same analyzer options ProgramManager applies to a normal import: aggressive
-        // instruction finding helps firmware images whose entry points are not obvious.
+        // The analyzer options live under "Analyzers"; each analyzer is a boolean option named
+        // after itself (AnalysisScheduler registers its name with the analyzer's enablement
+        // default). Turn the aggressive finders on or off as configured before the run starts.
         val options = prog.getOptions("Analyzers")
         val txId = prog.startTransaction("auto-analysis")
         try {
-            if (options.contains("Aggressive Instruction Finder")) {
-                options.putObject("Aggressive Instruction Finder", true)
+            val applied = mutableListOf<String>()
+            for (finder in AGGRESSIVE_INSTRUCTION_FINDERS) {
+                if (!options.contains(finder)) continue
+                options.setBoolean(finder, conf.aggressiveInstructionFinder)
+                applied += finder
             }
+            logger.info(
+                "AutoAnalyzer: aggressive instruction finder={} (options: {})",
+                conf.aggressiveInstructionFinder,
+                if (applied.isEmpty()) "none for this program" else applied.joinToString(", "),
+            )
             val aam = AutoAnalysisManager.getAnalysisManager(prog)
             aam.initializeOptions(options)
             aam.reAnalyzeAll(null)
