@@ -77,9 +77,9 @@ class AutoAnalyzer(
                 .filter { options.contains(it) }
                 .joinToString(", ") { "$it=${options.getBoolean(it, false)}" }
             logger.info(
-                "AutoAnalyzer: '{}' analyzed={} aggressiveInstructionFinder={} current=[{}] " +
+                "AutoAnalyzer: '{}' analyzed={} language={} aggressiveInstructionFinder={} current=[{}] " +
                     "(check only, nothing changed)",
-                name, alreadyAnalyzed, conf.aggressiveInstructionFinder, current,
+                name, alreadyAnalyzed, prog.languageID, conf.aggressiveInstructionFinder, current,
             )
             return
         }
@@ -101,10 +101,13 @@ class AutoAnalyzer(
 
         // The analyzer options live under "Analyzers"; each analyzer is a boolean option named
         // after itself (AnalysisScheduler registers its name with the analyzer's enablement
-        // default). Turn the aggressive finders on or off as configured before the run starts.
-        val options = prog.getOptions("Analyzers")
+        // default). Get the analysis manager first: on a program that was never analyzed its
+        // "Analyzers" options are empty until the manager registers them, and reading them
+        // earlier silently skipped every option (including this module's aggressive choice).
         val txId = prog.startTransaction("auto-analysis")
         try {
+            val aam = AutoAnalysisManager.getAnalysisManager(prog)
+            val options = prog.getOptions("Analyzers")
             val applied = mutableListOf<String>()
             for (finder in AGGRESSIVE_INSTRUCTION_FINDERS) {
                 if (!options.contains(finder)) continue
@@ -116,7 +119,6 @@ class AutoAnalyzer(
                 conf.aggressiveInstructionFinder,
                 if (applied.isEmpty()) "none for this program" else applied.joinToString(", "),
             )
-            val aam = AutoAnalysisManager.getAnalysisManager(prog)
             aam.initializeOptions(options)
             aam.reAnalyzeAll(null)
             aam.startAnalysis(taskGlobalMonitor)
