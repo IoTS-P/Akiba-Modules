@@ -5,7 +5,6 @@ import ghidra.program.model.listing.Program
 import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.managers.ConfigManager.mainConf
 import org.iotsplab.akiba.process.iotgs.BasicLoadMetadata
-import org.iotsplab.akiba.utils.DataConsumer
 import net.fornwall.jelf.ElfFile
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.utils.WithTableColumn
@@ -29,7 +28,6 @@ import kotlin.io.path.fileSize
  * architecture, the memory sections (base address, file offset — absent for
  * sections such as `.bss` — and size) and the entry point.
  */
-@DataConsumer<BasicLoadMetadata>("load_metadata")
 @WithTableColumn("elf_path", "TEXT")
 @WithConfigClass(ConvertFirmToELFConfig::class)
 @IgnoreRuntimeTimeout

@@ -10,14 +10,12 @@ import org.apache.logging.log4j.Level
 import org.apache.logging.log4j.Logger
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.process.iotgs.BasicLoadMetadata
-import org.iotsplab.akiba.utils.DataConsumer
 import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.FailOnCancelled
 import org.iotsplab.akiba.utils.emulator.StepInEmulator
 import org.iotsplab.akiba.utils.memory.MemoryUtil
 import java.math.BigInteger
 
-@DataConsumer<Address>("load_metadata")
 @WithTableColumn("entry_valid", "BOOLEAN")
 @FailOnCancelled
 class StartupDynamicChecker(

@@ -6,7 +6,6 @@ import ghidra.program.model.listing.Program
 import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.process.structure.ArmcmIVT
-import org.iotsplab.akiba.utils.DataConsumer
 import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.FailOnCancelled
 import org.iotsplab.akiba.utils.WithConfigClass
@@ -19,8 +18,6 @@ import org.iotsplab.akiba.utils.WithConfigClass
  * - Base address (Required)
  * - Entry point (Optional, if not offered, will treat the firmware header and try to analyze)
  */
-@DataConsumer<String>("base_address")
-@DataConsumer<String>("entry_point")
 @WithTableColumn("entry_valid", "TEXT")
 @WithConfigClass(ExternalDynamicCheckerConfig::class)
 @FailOnCancelled

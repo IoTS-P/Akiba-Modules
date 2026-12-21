@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.managers.ConfigManager.mainConf
 import org.iotsplab.akiba.module.AkibaModule
-import org.iotsplab.akiba.utils.DataConsumer
 import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.FailOnCancelled
 import org.iotsplab.akiba.utils.WithConfigClass
@@ -18,7 +17,6 @@ import kotlin.io.path.absolutePathString
 import kotlin.io.path.isRegularFile
 
 @WithTableColumn("distinct_func_called", "INTEGER")
-@DataConsumer<FuzzwareGatewayConfig>("fuzzware_basic_conf")
 @WithConfigClass(FuzzwareEmuConfig::class)
 @FailOnCancelled
 class FuzzwareEmu (

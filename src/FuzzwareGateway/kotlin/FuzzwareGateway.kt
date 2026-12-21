@@ -8,7 +8,6 @@ import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.managers.ConfigManager.mainConf
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.process.fuzzware.CoverageInfo
-import org.iotsplab.akiba.utils.DataProducer
 import org.iotsplab.akiba.utils.DoNotCreateTable
 import org.iotsplab.akiba.utils.IgnoreRuntimeTimeout
 import org.iotsplab.akiba.utils.TaskInterface
@@ -35,7 +34,6 @@ import kotlin.io.path.writeText
  *           NTFS doesn't support file names that contain ":", which is used in fuzzware input files. It will
  *           cause fails of fuzzware initialization.
  */
-@DataProducer<FuzzwareGatewayConfig>("fuzzware_basic_conf")
 @WithConfigClass(FuzzwareGatewayConfig::class)
 @DoNotCreateTable
 @IgnoreRuntimeTimeout
@@ -249,7 +247,7 @@ class FuzzwareGateway (
         tempBinFile.writeText("")
 
         var bytesWritten: Long = 0
-        val elfBytes = File(getMetadata().processedPath ?: getMetadata().originalPath).readBytes()
+        val elfBytes = File(getMetadata().originalPath).readBytes()
         var yamlConfig = ""
 
         // Sort out all parts, initialized or uninitialized

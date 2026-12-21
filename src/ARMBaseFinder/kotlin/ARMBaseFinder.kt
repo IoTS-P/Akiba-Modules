@@ -17,7 +17,6 @@ import org.iotsplab.akiba.process.structure.ArmcmIVT
 import org.iotsplab.akiba.process.structure.ArmcmIVT.Companion.fromAddress
 import org.iotsplab.akiba.process.structure.BaseMatcher
 import org.iotsplab.akiba.process.structure.BaseMatcherResult
-import org.iotsplab.akiba.utils.DataProducer
 import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.WithConfigClass
 import org.iotsplab.akiba.utils.assembly.DisasmHelper
@@ -42,7 +41,6 @@ import kotlin.math.ceil
  *
  * @author: Hornos3, Hornos3@github.com
  */
-@DataProducer<ArmcmIVT>("ivt")
 @WithTableColumn("base_address", "INTEGER")
 @WithTableColumn("entry_point", "INTEGER")
 @WithTableColumn("ivt_start", "INTEGER")
@@ -186,7 +184,7 @@ class ARMBaseFinder(
                     ptr = ptr.add(4)
                     continue
                 }
-                val addrMaxBias = Path.of(getMetadata().processedPath ?: getMetadata().originalPath).fileSize()
+                val addrMaxBias = Path.of(getMetadata().originalPath).fileSize()
                 val ivt = fromAddress(prog, ptr,
                     maxRangeBias = ceil(addrMaxBias * 1.0 / 0x10000).toInt() + 1)
                 ivt ?. let { ivtList.add(ivt) }

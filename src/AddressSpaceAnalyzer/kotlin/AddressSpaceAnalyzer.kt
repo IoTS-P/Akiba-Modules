@@ -8,8 +8,6 @@ import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.process.iotgs.BasicLoadMetadata
 import org.iotsplab.akiba.process.structure.ArmcmIVT
-import org.iotsplab.akiba.utils.DataConsumer
-import org.iotsplab.akiba.utils.DataProducer
 import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.FailOnCancelled
 import org.iotsplab.akiba.utils.emulator.StepInEmulator
@@ -28,9 +26,6 @@ import kotlin.io.path.fileSize
  *  - Analyze data flows through execution (Focusing on data copies and batch zero-byte fills)
  *  - After the execution, aggregate the results
  */
-@DataConsumer<BasicLoadMetadata>("load_metadata")
-@DataProducer<BasicLoadMetadata>("load_metadata")
-@DataConsumer<ArmcmIVT>("ivt")
 @WithTableColumn("data_file_offset", "INTEGER")
 @WithTableColumn("data_size", "INTEGER")
 @WithTableColumn("data_map_start", "INTEGER")

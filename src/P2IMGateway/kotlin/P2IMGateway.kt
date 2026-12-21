@@ -4,7 +4,6 @@ import ghidra.program.model.listing.Program
 import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.managers.ConfigManager.mainConf
 import org.iotsplab.akiba.module.AkibaModule
-import org.iotsplab.akiba.utils.DataProducer
 import org.iotsplab.akiba.utils.DoNotCreateTable
 import org.iotsplab.akiba.utils.IgnoreRuntimeTimeout
 import org.iotsplab.akiba.utils.WithConfigClass
@@ -21,7 +20,6 @@ data class P2IMGatewayConfig(
     val projectRoot: String = "p2im_fuzzing_proj"
 )
 
-@DataProducer<P2IMGatewayConfig>("p2im_basic_conf")
 @WithConfigClass(P2IMGatewayConfig::class)
 @DoNotCreateTable
 @IgnoreRuntimeTimeout

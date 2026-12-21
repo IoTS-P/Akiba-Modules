@@ -5,7 +5,6 @@ import ghidra.program.model.listing.Program
 import ghidra.program.model.pcode.PcodeOp
 import org.apache.logging.log4j.Level
 import org.iotsplab.akiba.module.AkibaModule
-import org.iotsplab.akiba.utils.DataProducer
 import org.iotsplab.akiba.utils.FailOnCancelled
 import org.iotsplab.akiba.utils.TaskInterface
 import org.iotsplab.akiba.utils.function.allInstructions
@@ -22,7 +21,6 @@ import org.iotsplab.akiba.utils.reference.FuncCallXrefGraph
  *
  * @author: Hornos3, Hornos3@github.com
  */
-@DataProducer<List<Function>>("entry_point_candidates")
 @FailOnCancelled
 class EntryFinder(
     id: Int,

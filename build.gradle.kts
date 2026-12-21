@@ -13,6 +13,16 @@ repositories {
 
 val PublicConfiguration by configurations.register("Public")
 
+/**
+ * Optional: package module Kotlin sources into the module jar under
+ * `sources/<ModuleName>/...` so other modules (and the agent) can inspect the
+ * public API without access to the source tree. Enable with
+ * `-PakibaPackSources=true`.
+ */
+val packModuleSources = providers.gradleProperty("akibaPackSources")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+
 data class ModuleMetadata(
     val moduleName: String,         // All codes should be located in `src/$moduleName/`
     val mainClassPath: String,      // Full class path of main class
@@ -494,6 +504,13 @@ localModules.forEach { module ->
 
             from(sourceSets[module.moduleName].output) {
                 duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+            }
+
+            inputs.property("akibaPackSources", packModuleSources)
+            if (packModuleSources.get()) {
+                from("src/${module.moduleName}/kotlin") {
+                    into("sources/${module.moduleName}")
+                }
             }
 
             // Pack all jars except Akiba and Ghidra. Resolved lazily so the
