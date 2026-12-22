@@ -8,28 +8,26 @@ import ghidra.program.model.data.PointerDataType
 import ghidra.program.model.lang.Register
 import ghidra.program.model.listing.Program
 import ghidra.util.exception.NotFoundException
+import ghidra.util.task.TaskMonitor
 import kotlinx.coroutines.*
 import org.apache.logging.log4j.Level
-import org.apache.logging.log4j.Logger
 import org.iotsplab.akiba.module.AkibaModule
 import org.iotsplab.akiba.process.iotgs.BasicLoadMetadata
 import org.iotsplab.akiba.process.structure.ArmcmIVT
 import org.iotsplab.akiba.process.structure.ArmcmIVT.Companion.fromAddress
 import org.iotsplab.akiba.process.structure.BaseMatcher
 import org.iotsplab.akiba.process.structure.BaseMatcherResult
-import org.iotsplab.akiba.utils.WithTableColumn
+import org.iotsplab.akiba.utils.RequiresLanguage
 import org.iotsplab.akiba.utils.WithConfigClass
+import org.iotsplab.akiba.utils.WithTableColumn
 import org.iotsplab.akiba.utils.assembly.DisasmHelper
 import org.iotsplab.akiba.utils.emulator.StepInEmulator
 import org.iotsplab.akiba.utils.function.allFunctionStarts
-import org.iotsplab.akiba.utils.memory.EnhancedMemorySearcher
 import org.iotsplab.akiba.utils.memory.MemoryUtil
 import org.iotsplab.akiba.utils.reference.isValidCodeTarget
 import java.math.BigInteger
-import java.nio.file.Path
 import java.util.*
 import java.util.concurrent.*
-import kotlin.io.path.fileSize
 import kotlin.math.ceil
 
 /**
@@ -46,6 +44,7 @@ import kotlin.math.ceil
 @WithTableColumn("ivt_start", "INTEGER")
 @WithTableColumn("emulation_score", "INTEGER")
 @WithConfigClass(ARMBaseFinderConfig::class)
+@RequiresLanguage("ARM:.*:Cortex")
 class ARMBaseFinder(
     configPath: String? = null,
     id: Int,
@@ -53,20 +52,9 @@ class ARMBaseFinder(
     consoleLogLevel: Level = Level.INFO,
     fileLogLevel: Level = Level.INFO,
     tableName: String? = null
-) : AkibaModule (
+) : AkibaModule(
     configPath = configPath,
-    defaultConfig =
-        ARMBaseFinderConfig(
-            totalMatchThreshold = 10,
-            totalMatchRatioThreshold = 0.7,
-            uniqueMatchThreshold = 10,
-            scoreThreshold = 5,
-            compulsoryBaseAlignment = 0x100,
-            compulsoryIVTAlignment = 0x100,
-            tryDifferentAlignment = false,
-            matchThreadNumber = 1,
-            compulsoryCheckForEntry = false
-        ),
+    defaultConfig = ARMBaseFinderConfig(),
     id = id,
     program = program,
     consoleLogLevel = consoleLogLevel,
@@ -76,183 +64,203 @@ class ARMBaseFinder(
     val prog: Program
         get() = program!!
 
+    private val fallbackConfig = ARMBaseFinderConfig()
+
+    /** Never let a missing config NPE: `replaceConfig(null)` is a supported call. */
     private val conf: ARMBaseFinderConfig
-        get() = config as ARMBaseFinderConfig
+        get() = (config as? ARMBaseFinderConfig) ?: fallbackConfig
+
     private var ivt: ArmcmIVT? = null
     private var baseAddress: Address? = null
     private var entryPoint: Address? = null
     private val api: FlatProgramAPI = FlatProgramAPI(program)
-    private var matchResults = ConcurrentSkipListSet { baseMatcherResult: BaseMatcherResult, t1: BaseMatcherResult ->
-        -baseMatcherResult.compareTo(t1)
-    } // sort in desc order
-    private var interestingResults = ConcurrentSkipListSet {
-        baseMatcherResult: BaseMatcherResult, t1: BaseMatcherResult -> -baseMatcherResult.compareTo(t1)
-    } // sort in desc order
+
+    private var matchResults: ConcurrentSkipListSet<BaseMatcherResult> =
+        ConcurrentSkipListSet { a: BaseMatcherResult, b: BaseMatcherResult -> -a.compareTo(b) }
     private var finalResult: BaseMatcherResult? = null
 
-    private val tryDifferentAlignment: Boolean
-        get() = conf.tryDifferentAlignment
-    private val matchThreadNumber: Int
-        get() = conf.matchThreadNumber
+    /** Result actually written, so `result()` can hand the same numbers to the caller. */
+    private var emulationScore: Int = 0
+
     private val matcherThresholds: BaseMatcherConfig
-        get() = run {
-            BaseMatcherConfig(
-                totalMatchThreshold = conf.totalMatchThreshold,
-                totalMatchRatioThreshold = conf.totalMatchRatioThreshold,
-                uniqueMatchThreshold = conf.uniqueMatchThreshold,
-                scoreThreshold = conf.scoreThreshold,
-                compulsoryBaseAlignment = conf.compulsoryBaseAlignment,
-                compulsoryIVTAlignment = conf.compulsoryIVTAlignment
-            )
-        }
-
-
-//    constructor(configPath: String? = null, program: Program, searchAllAlignments: Boolean, id: Int) :
-//            this(configPath, program, id) {
-//        this.searchAllAlignments = searchAllAlignments
-//    }
-//
-//    private constructor(configPath: String? = null, program: Program, ivt:
-//                        ARMInterruptVectorTable, baseAddress: Address, id: Int)
-//            : this(configPath, program, id) {
-//        this.ivt = ivt
-//        this.baseAddress = baseAddress
-//        this.entryPoint = ivt.entryPoint
-//    }
+        get() = BaseMatcherConfig(
+            totalMatchThreshold = conf.totalMatchThreshold,
+            totalMatchRatioThreshold = conf.totalMatchRatioThreshold,
+            uniqueMatchThreshold = conf.uniqueMatchThreshold,
+            scoreThreshold = conf.scoreThreshold,
+            compulsoryBaseAlignment = conf.compulsoryBaseAlignment,
+            compulsoryIVTAlignment = conf.compulsoryIVTAlignment
+        )
 
     val maxMatches: ArrayList<BaseMatcherResult>
         get() {
-            val mostMatchedCount = matchResults.first().matchedFuncs.size
-            val count =
-                matchResults.stream().filter { r: BaseMatcherResult -> r.matchedFuncs.size == mostMatchedCount }
-                    .count().toInt()
             val ret = ArrayList<BaseMatcherResult>()
-            val ri: Iterator<BaseMatcherResult> = matchResults.iterator()
-            for (i in 0 until count) ret.add(ri.next())
+            if (matchResults.isEmpty()) return ret
+            val mostMatchedCount = matchResults.first().matchedFuncs.size
+            val ri = matchResults.iterator()
+            while (ri.hasNext()) {
+                val r = ri.next()
+                if (r.matchedFuncs.size != mostMatchedCount) break
+                ret.add(r)
+            }
             return ret
         }
 
     private val matchResultByAddress: TreeMap<Long?, Int?>
         get() {
-            val res =
-                TreeMap<Long?, Int?>()
-            for (addrInIvt in ivt!!.entries.values) {
+            val res = TreeMap<Long?, Int?>()
+            val table = ivt ?: return res
+            val base = baseAddress ?: return res
+            for (addrInIvt in table.entries.values) {
                 try {
-                    val target = addrInIvt - baseAddress!!.offset
-                    if (prog.listing.getFunctionAt(api.toAddr(target)) != null) res[addrInIvt] = ABF_MATCH_SUCCESS
-                    else if (prog.listing.getFunctionContaining(api.toAddr(target)) != null) res[addrInIvt] =
-                        ABF_MATCH_IN_FUNC
+                    val target = addrInIvt - base.offset
+                    val addr = api.toAddr(target)
+                    if (prog.listing.getFunctionAt(addr) != null) res[addrInIvt] = ABF_MATCH_SUCCESS
+                    else if (prog.listing.getFunctionContaining(addr) != null) res[addrInIvt] = ABF_MATCH_IN_FUNC
                     else res[addrInIvt] = ABF_MATCH_FAILED
-                } catch (_: AddressOutOfBoundsException) { }
+                } catch (_: AddressOutOfBoundsException) {
+                }
             }
             return res
         }
 
     fun toPrettyString(): String {
-        baseAddress ?: return "Not analysed yet"
-        ivt ?: return "Not analysed yet"
+        val base = baseAddress ?: return "Not analysed yet"
+        val table = ivt ?: return "Not analysed yet"
+        val entry = entryPoint ?: return "Not analysed yet"
 
         return "----------------------------------------" + System.lineSeparator() +
-            "Base address: ${baseAddress!!.addressSpace}:0x${baseAddress!!.offset.toString(16)}" +
+            "Base address: ${base.addressSpace}:0x${base.offset.toString(16)}" +
             System.lineSeparator() +
-            "Entry point: ${entryPoint!!.addressSpace}:0x${entryPoint!!.offset.toString(16)}" +
+            "Entry point: ${entry.addressSpace}:0x${entry.offset.toString(16)}" +
             System.lineSeparator() +
-            ivt!!.toStringWithMatchResult(matchResultByAddress) +
+            table.toStringWithMatchResult(matchResultByAddress) +
             "----------------------------------------" + System.lineSeparator()
     }
 
     @Throws(Exception::class)
     override suspend fun startProcess() {
         // Get start addresses of all functions
-        val functionStarts = TreeSet(TreeSet(prog.allFunctionStarts()).map { it.offset })
+        val functionStarts = TreeSet(prog.allFunctionStarts().map { it.offset })
         logger.info("Got ${functionStarts.size} function start addresses")
-        val ems = EnhancedMemorySearcher(prog)
+        if (functionStarts.isEmpty()) {
+            logger.error("ARMBaseFinder: the program has no defined functions to match against")
+            updateFailureResult()
+            failureSign = FAILED
+            return
+        }
 
         // Find the optimal IVT candidate in the whole address space
-        val overallAddressMap = TreeMap<Address, HashSet<Long>>()
         val ivtList: MutableList<ArmcmIVT> = mutableListOf()
-        for (alignRec in 0..3) {
-            if (!tryDifferentAlignment && alignRec != 0) continue
+        val alignments = if (conf.tryDifferentAlignment) (0..3).toList() else listOf(0)
+        val ivtStep = conf.compulsoryIVTAlignment.coerceAtLeast(4).toLong()
+        val minA = prog.memory.minAddress
+        val maxA = prog.memory.maxAddress
+        // Memory span works even when the program was opened without an imported binary.
+        val span = (maxA.offset - minA.offset).coerceAtLeast(1L)
+        val maxRangeBias = ceil(span * 1.0 / 0x10000).toInt() + 1
 
-            var ptr = prog.memory.minAddress.add(alignRec.toLong())
-            ptr = ems.nextAddressNot(ptr, arrayOf(0, -0x1))
+        for (alignRec in alignments) {
+            var ptr = minA.add(alignRec.toLong())
+            val remainder = ptr.offset % ivtStep
+            if (remainder != 0L) ptr = ptr.add(ivtStep - remainder)
 
-            // Walk through all memory space and get all IVTs
             logger.info("Getting all IVTs in offset $alignRec...")
-            while (ptr < prog.memory.maxAddress) {
-                if (ptr.offset % matcherThresholds.compulsoryIVTAlignment != 0L) {
-                    ptr = ptr.add(4)
-                    continue
-                }
-                val addrMaxBias = Path.of(getMetadata().originalPath).fileSize()
-                val ivt = fromAddress(prog, ptr,
-                    maxRangeBias = ceil(addrMaxBias * 1.0 / 0x10000).toInt() + 1)
-                ivt ?. let { ivtList.add(ivt) }
-                ptr = ptr.add(4)
-            }
-
-            // collect all entries
-            logger.info("Collecting IVT entries in offset $alignRec...")
-            val ivtEntryAddresses: MutableSet<Address> = TreeSet()
-            for (ivt in ivtList)
-                for (i in 0..<ivt.entrySize)
-                    ivtEntryAddresses.add(ivt.start.add(i * 4))
-
-            // collect overall subtraction map
-            logger.info("Working out overall address map in offset $alignRec...")
-
-            for (e in ivtEntryAddresses) {
-                overallAddressMap[e] = HashSet()
-                var addr = prog.memory.getInt(e)
-                if ((addr and 1) or 0 == 1) addr = addr xor 1
-                for (f in functionStarts) {
-                    val sub = addr - f
-                    overallAddressMap[e]!!.add(sub)
-                }
+            while (ptr <= maxA) {
+                fromAddress(prog, ptr, maxRangeBias = maxRangeBias)?.let { ivtList.add(it) }
+                ptr = ptr.add(ivtStep)
             }
         }
 
-        // Match for this ivt
+        if (ivtList.isEmpty()) {
+            logger.error("ARMBaseFinder: no interrupt vector table candidate in the image")
+            updateFailureResult()
+            failureSign = FAILED
+            return
+        }
+        logger.info("Found ${ivtList.size} IVT candidates")
+
+        // Collect all entry addresses, then the subtraction map for every one of them.
+        val ivtEntryAddresses: MutableSet<Address> = TreeSet()
+        for (table in ivtList)
+            for (i in 0..<table.entrySize)
+                ivtEntryAddresses.add(table.start.add(i * 4))
+
+        logger.info("Working out overall address map for ${ivtEntryAddresses.size} vector slots...")
+        val overallAddressMap = TreeMap<Address, HashSet<Long>>()
+        for (e in ivtEntryAddresses) {
+            val subs = HashSet<Long>()
+            val raw = try {
+                ArmcmIVT.readWord(prog, e)
+            } catch (_: Exception) {
+                null
+            }
+            if (raw != null) {
+                val value = ArmcmIVT.clearThumbBit(raw)
+                for (f in functionStarts) subs.add(value - f)
+            }
+            overallAddressMap[e] = subs
+        }
+
         logger.info("Start to match...")
-
-        val dispatcher = ForkJoinPool(matchThreadNumber).asCoroutineDispatcher()
-        coroutineScope {
-            ivtList.map { ivt -> async(dispatcher) {
-                val matcher = BaseMatcher(null, functionStarts, prog, overallAddressMap)
-                matcher.setIvt(ivt)
-                val currentResult = matcher.matchPossibleResult(
-                    matcherThresholds.totalMatchThreshold,
-                    matcherThresholds.totalMatchRatioThreshold,
-                    matcherThresholds.uniqueMatchThreshold,
-                    matcherThresholds.scoreThreshold,
-                    matcherThresholds.compulsoryBaseAlignment,
-                    memoryAddressBias = (ivt.start.offset % 4).toInt()
-                )
-                currentResult ?. let { matchResults.addAll(it) }
-            } }.awaitAll()
+        val threads = conf.matchThreadNumber.coerceAtLeast(1)
+        val dispatcher = ForkJoinPool(threads).asCoroutineDispatcher()
+        try {
+            coroutineScope {
+                ivtList.map { table ->
+                    async(dispatcher) {
+                        try {
+                            val matcher = BaseMatcher(null, functionStarts, prog, overallAddressMap)
+                            matcher.setIvt(table)
+                            val currentResult = matcher.matchPossibleResult(
+                                matcherThresholds.totalMatchThreshold,
+                                matcherThresholds.totalMatchRatioThreshold,
+                                matcherThresholds.uniqueMatchThreshold,
+                                matcherThresholds.scoreThreshold,
+                                matcherThresholds.compulsoryBaseAlignment,
+                                memoryAddressBias = (table.start.offset % 4).toInt()
+                            )
+                            currentResult?.let { matchResults.addAll(it) }
+                        } catch (e: Exception) {
+                            // One bad candidate must not cancel the whole batch
+                            logger.warn("Matching failed for IVT at 0x${table.start.offset.toString(16)}: ${e.message}")
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            dispatcher.close()
         }
 
-        logger.info("Match completed")
+        logger.info("Match completed: ${matchResults.size} raw result(s)")
 
         distillResults()
 
-        val sortedResults = ConcurrentSkipListSet {
-            baseMatcherResult: BaseMatcherResult, t1: BaseMatcherResult ->
-                -baseMatcherResult.compareTo(t1)
+        val sortedResults = ConcurrentSkipListSet { a: BaseMatcherResult, b: BaseMatcherResult ->
+            -a.compareTo(b)
         }
-        sortedResults.addAll( matchResults.filter { r ->
-            r.matchedFuncs.size >= matcherThresholds.totalMatchThreshold &&
-            r.maxMatchedRatio >= matcherThresholds.totalMatchRatioThreshold &&
-            r.matchedFuncs.distinct().size >= matcherThresholds.uniqueMatchThreshold &&
-            r.maxScore >= matcherThresholds.scoreThreshold &&
-            r.offset % matcherThresholds.compulsoryBaseAlignment == 0.toLong()
-        } .toList())
+        sortedResults.addAll(
+            matchResults.filter { r ->
+                r.matchedFuncs.size >= matcherThresholds.totalMatchThreshold &&
+                    r.maxMatchedRatio >= matcherThresholds.totalMatchRatioThreshold &&
+                    r.matchedFuncs.distinct().size >= matcherThresholds.uniqueMatchThreshold &&
+                    r.maxScore >= matcherThresholds.scoreThreshold &&
+                    r.offset % matcherThresholds.compulsoryBaseAlignment == 0.toLong()
+            }
+        )
         matchResults = sortedResults
 
+        if (matchResults.isEmpty()) {
+            logger.error("Failed to find any candidate interrupt vector table, loosen your criteria and try again?")
+            updateFailureResult()
+            failureSign = FAILED
+            return
+        }
+
+        val topCount = conf.checkTopMatchesCount.coerceAtLeast(1)
         var emuCheckResults: List<Pair<BaseMatcherResult, Pair<Long, Int>>> =
-            matchResults.take(conf.checkTopMatchesCount).map {
-                it to checkResultThroughEmulation(it)
-            }.filter { it.second.first != -1L }
+            matchResults.take(topCount).map { it to checkResultThroughEmulation(it) }
+                .filter { it.second.first != -1L }
 
         if (emuCheckResults.isEmpty()) {
             logger.error("Failed to find any candidate interrupt vector table, loosen your criteria and try again?")
@@ -265,23 +273,18 @@ class ARMBaseFinder(
 
         logger.info("Top matches: ")
         emuCheckResults.forEachIndexed { idx, res ->
-            logger.info("#${idx + 1}: score ${res.second.second}, " +
+            logger.info(
+                "#${idx + 1}: score ${res.second.second}, " +
                     "base 0x${res.first.offset.toString(16)}, entry 0x${res.second.first.toString(16)}, " +
-                    "IVT offset 0x${res.first.ivtOffset.offset.toString(16)}")
+                    "IVT offset 0x${res.first.ivtOffset.offset.toString(16)}"
+            )
         }
 
         finalResult = emuCheckResults.first().first
-
-//        // If there exist multiple match results that has the same count of matched function, let the user choose
-//        val mostMatchedCount = matchResults.first().matchedFuncs.size
-//        val hardToChooseCount = matchResults.stream()
-//            .filter { r: BaseMatcherResult -> r.matchedFuncs.size == mostMatchedCount }.count().toInt()
-//        // Base address and ivt address that aligned to page size is privileged
-//        val results = matchResults.take(hardToChooseCount)
-//        finalResult = finalFilter(results)  // Use the best aligned result, to avoid user input
+        emulationScore = emuCheckResults.first().second.second
 
         ivt = fromAddress(prog, finalResult!!.ivtOffset) ?: run {
-            logger.error("Failed to find any candidate interrupt vector table, loosen your criteria and try again?")
+            logger.error("Failed to re-read the winning interrupt vector table candidate")
             updateFailureResult()
             failureSign = FAILED
             return
@@ -289,188 +292,263 @@ class ARMBaseFinder(
         baseAddress = api.toAddr(finalResult!!.offset)
         entryPoint = ivt!!.entryPoint
 
+        val entry = entryPoint
+        if (entry == null) {
+            logger.error("Winning candidate has no readable reset vector")
+            updateFailureResult()
+            failureSign = FAILED
+            return
+        }
+
         ivt!!.adjustWithMatchResult(matchResultByAddress)
 
-        logger.info(String.format("Analyse result for %s:", usingFile.name))
+        logger.info("Analyse result for ${prog.name}:")
         logger.info(toPrettyString())
 
-        updateData(mapOf("emulation_score" to emuCheckResults.first().second.second.toLong()))
-
-        applyBase()
+        if (!applyBase()) {
+            logger.error("Failed to apply the base address")
+            updateFailureResult()
+            failureSign = FAILED
+            return
+        }
 
         updateSuccessResult()
     }
 
     private fun distillResults() {
-        // Remove redundant results, for same offset, only the best match result remains
-        val washedResults = ConcurrentSkipListSet { baseMatcherResult: BaseMatcherResult, t1: BaseMatcherResult? ->
-            -baseMatcherResult.compareTo(
-                t1!!
-            )
-        }
-        // Because our results are already sorted by match counts, so we don't need to compare the matches
-        // But we still need to collect equally best matches
+        // Keep, for each offset, only the best result covering a given IVT window.
+        val washedResults = ConcurrentSkipListSet<BaseMatcherResult> { a, b -> -a.compareTo(b) }
+        // Grouped by offset so the containment test is not O(n^2) over the whole result set.
+        val byOffset = HashMap<Long, MutableList<BaseMatcherResult>>()
         for (result in matchResults) {
-            if (washedResults.stream()
-                    .noneMatch { r: BaseMatcherResult ->
-                            r.ivtOffset <= result.ivtOffset && result.ivtOffset < r.ivtOffset.add(r.ivtSize) &&
-                            r.offset == result.offset && r.matchedFuncs.size >= result.matchedFuncs.size
-                        }
-            ) washedResults.add(result)
-            if (washedResults.size == MAX_WASHED_DATA_COUNT) break
-        }
-
-        // Remove absolutely wrong result, like address overflow and invalid entry point
-        washedResults.removeIf { r: BaseMatcherResult ->
-            val entry = fromAddress(prog, r.ivtOffset)?.entryPoint ?: return@removeIf true
-            var addressOverflow = false
-            var targetFuncAddr: Address? = null
-            try {
-                prog.maxAddress.add(r.offset and 0xFFFFFFFFL)
-                targetFuncAddr = entry.subtract(r.offset)
-            } catch (_: AddressOutOfBoundsException) {
-                addressOverflow = true
+            val kept = byOffset.getOrPut(result.offset) { mutableListOf() }
+            val covered = kept.any { r ->
+                r.ivtOffset.offset <= result.ivtOffset.offset &&
+                    result.ivtOffset.offset < r.ivtOffset.offset + r.ivtSize &&
+                    r.matchedFuncs.size >= result.matchedFuncs.size
             }
-            addressOverflow || (prog.listing.getFunctionContaining(targetFuncAddr) == null
-                    && r.maxScore < THRESHOLD_TO_IGNORE_UNDEFINED_ENTRYPOINT)
+            if (!covered) {
+                kept.add(result)
+                washedResults.add(result)
+            }
+            if (washedResults.size >= MAX_WASHED_DATA_COUNT) break
         }
 
-        matchResults = if ((config as ARMBaseFinderConfig).compulsoryCheckForEntry)
-            interestingResults
-        else
-            washedResults
+        // Remove absolutely wrong results: address overflow and an undefined entry point.
+        washedResults.removeIf { r ->
+            val entry = fromAddress(prog, r.ivtOffset)?.entryPoint ?: return@removeIf true
+            val targetFuncAddr: Address? = try {
+                entry.subtract(r.offset and 0xFFFF_FFFFL)
+            } catch (_: AddressOutOfBoundsException) {
+                return@removeIf true
+            }
+            prog.listing.getFunctionContaining(targetFuncAddr) == null &&
+                r.maxScore < THRESHOLD_TO_IGNORE_UNDEFINED_ENTRYPOINT
+        }
+
+        matchResults = if (conf.compulsoryCheckForEntry) keepWithDefinedEntry(washedResults) else washedResults
     }
 
+    private fun keepWithDefinedEntry(
+        source: Collection<BaseMatcherResult>
+    ): ConcurrentSkipListSet<BaseMatcherResult> {
+        val out = ConcurrentSkipListSet<BaseMatcherResult> { a, b -> -a.compareTo(b) }
+        for (r in source) {
+            val entry = fromAddress(prog, r.ivtOffset)?.entryPoint ?: continue
+            val target = try {
+                entry.subtract(r.offset)
+            } catch (_: AddressOutOfBoundsException) {
+                continue
+            }
+            if (prog.listing.getFunctionContaining(target) != null) out.add(r)
+        }
+        return out
+    }
+
+    /**
+     * Try to execute the candidate entry point and score how much real code it reaches.
+     *
+     * The probe shifts the whole image, so it must undo the shift on every exit path and
+     * remove any memory block the emulator's fault handler added to the program.
+     */
     private fun checkResultThroughEmulation(result: BaseMatcherResult): Pair<Long, Int> {
+        val table = fromAddress(prog, result.ivtOffset)
+        if (table == null) {
+            logger.debug("Probe: cannot re-read IVT at 0x${result.ivtOffset.offset.toString(16)}")
+            return -1L to Int.MIN_VALUE
+        }
+        val entry = table.entryPoint
+        if (entry == null) {
+            logger.debug("Probe: no reset vector for IVT at 0x${result.ivtOffset.offset.toString(16)}")
+            return -1L to Int.MIN_VALUE
+        }
+        val sp = table.masterStackPointer
+        if (sp == null) {
+            logger.debug("Probe: no initial SP for IVT at 0x${result.ivtOffset.offset.toString(16)}")
+            return -1L to Int.MIN_VALUE
+        }
+
+        // Use the signed offset directly: api.toAddr(negative) wraps into a huge positive value.
+        val shift = result.offset
+        val originalMinOffset = prog.memory.minAddress.offset
+        val originalBlockNames = prog.memory.blocks.map { it.name }.toSet()
+
+        // When the caller (Plan DSL) has no transaction open, own one and roll it back, so the
+        // probe never marks the program as modified.
+        val ownTx = prog.currentTransactionInfo == null
+        val tx = if (ownTx) prog.startTransaction("ARMBaseFinder.emulationProbe") else -1
+
         try {
-            val ivt: ArmcmIVT = fromAddress(prog, result.ivtOffset)!!
-            logger.info("Trying base ${result.offset.toString(16)}, entry ${ivt.entryPoint!!.offset.toString(16)}")
-            val emu = object: StepInEmulator(
+            logger.info("Trying base ${result.offset.toString(16)}, entry ${entry.offset.toString(16)}")
+            if (shift != 0L) MemoryUtil.moveAllBlocksInOffset(prog.memory, shift)
+
+            val emu = object : StepInEmulator(
                 program = prog,
-                entryPoint = ivt.entryPoint!!,
-                stackTop = api.toAddr(ivt.masterStackPointer!!),
+                entryPoint = entry,
+                stackTop = api.toAddr(sp),
                 logger = logger,
                 options = SUPPORT_DISTINCT_INSTRUCTION_COUNTER or
-                        SUPPORT_DISTINCT_FUNCTION_COUNTER or
-                        SUPPORT_SKIP_CALLOTHER or
-                        SUPPORT_AUTO_DISASSEMBLE_AFTER_JUMP or
-                        SUPPORT_AUTO_DISASSEMBLE_ENTRYPOINT or
-                        SUPPORT_DATA_FLOW_ANALYZER,
+                    SUPPORT_DISTINCT_FUNCTION_COUNTER or
+                    SUPPORT_SKIP_CALLOTHER or
+                    SUPPORT_AUTO_DISASSEMBLE_AFTER_JUMP or
+                    SUPPORT_AUTO_DISASSEMBLE_ENTRYPOINT or
+                    SUPPORT_DATA_FLOW_ANALYZER,
                 maxExecution = TOTAL_EXECUTION_THRESHOLD,
                 monitor = taskGlobalMonitor
             ) {
                 var score: Int = 0
-                val baseAddress: Address = api.toAddr(result.offset)
 
-                @Throws(IllegalArgumentException::class)
                 override fun initialization() {
-                    MemoryUtil.moveAllBlocksInOffset(program.memory, baseAddress.offset)
-                    if (!program.memory.contains(entryPoint))
+                    if (!prog.memory.contains(entryPoint))
                         throw IllegalArgumentException("Entry point is not in memory")
                     super.initialization()
                 }
 
-                override fun beforeStep(addr: Address, presetDisasmRegs: Map<Register, BigInteger>): Int {
-                    val superBehavior = super.beforeStep(addr, presetDisasmRegs)
-                    if (superBehavior != NEXT_BEHAVIOR_NORMAL)
-                        return superBehavior
-                    return NEXT_BEHAVIOR_NORMAL
-                }
+                override fun beforeStep(
+                    addr: Address,
+                    presetDisasmRegs: Map<Register, BigInteger>
+                ): Int = super.beforeStep(addr, presetDisasmRegs)
 
                 override fun finalization() {
                     logger?.info("Executed ${distinctInstExecuted.size} distinct instructions")
                     logger?.info("Executed ${distinctFunctionExecuted.size} distinct functions")
-
                     score = distinctInstExecuted.size + distinctFunctionExecuted.size * 5
-                    if (instExecuted < 50000)
-                        score -= 50
+                    if (instExecuted < MIN_INSTRUCTIONS_FOR_FULL_SCORE) score -= SCORE_PENALTY
                     logger?.info("Score: $score")
-
-                    MemoryUtil.moveAllBlocksInOffset(program.memory, -baseAddress.offset)
                 }
             }
             emu.go()
-            return ivt.entryPoint!!.offset to emu.score
+            return entry.offset to emu.score
         } catch (e: Exception) {
             logger.error("Failed to check result through emulation: ${e.message}")
             return -1L to Int.MIN_VALUE
+        } finally {
+            restoreAfterProbe(originalMinOffset, originalBlockNames)
+            if (ownTx) runCatching { prog.endTransaction(tx, false) }
         }
     }
 
-    private fun finalFilter(results: List<BaseMatcherResult>): BaseMatcherResult {
-        // Use low-bit to calculate alignment conveniently
-        results.sortedBy { r -> (r.offset and -r.offset) * (r.ivtOffset.offset and -r.ivtOffset.offset) } .reversed()
-        return results.first()
+    /**
+     * Put the program's memory layout back the way it was before a probe.
+     *
+     * Idempotent on purpose: when the probe owned its transaction and the rollback already
+     * restored everything, the minimum address matches and this is a no-op; when the caller
+     * owns the transaction, this does the repair.
+     */
+    private fun restoreAfterProbe(originalMinOffset: Long, originalBlockNames: Set<String>) {
+        runCatching {
+            prog.memory.blocks
+                .filter { it.name !in originalBlockNames }
+                .forEach { prog.memory.removeBlock(it, TaskMonitor.DUMMY) }
+            val currentMin = prog.memory.minAddress.offset
+            if (currentMin != originalMinOffset)
+                MemoryUtil.moveAllBlocksInOffset(prog.memory, originalMinOffset - currentMin)
+        }.onFailure { logger.warn("Failed to restore memory after the emulation probe: ${it.message}") }
     }
 
-    fun topMatchesPrettyString(): String {
-        return topMatchesPrettyString(SHOW_TOP_COUNT)
-    }
+    fun topMatchesPrettyString(): String = topMatchesPrettyString(SHOW_TOP_COUNT)
 
     private fun topMatchesPrettyString(count: Int): String {
         val ri: Iterator<BaseMatcherResult> = matchResults.iterator()
         val sb = StringBuilder()
         for (i in 0 until count) {
-            sb.append("\t${i+1}:\n")
             if (!ri.hasNext()) break
-            val n = ri.next()
-            sb.append(n.toString())
+            sb.append("\t${i + 1}:\n")
+            sb.append(ri.next().toString())
             sb.append("\n")
         }
-
         return sb.toString()
     }
 
     private fun applyBase(): Boolean {
-        // The start address of ivt is the value before memory movement, set ivt entries into pointers
-        baseAddress ?: return false
-        entryPoint ?: return false
+        val base = baseAddress ?: return false
+        val entry = entryPoint ?: return false
+        val table = ivt ?: return false
+        val shift = base.offset
 
-        val ivtStart = ivt?.start ?: return false
-        ivt?.let { it.start = it.start.add(baseAddress!!.offset) }
-
-        for (i in 0 ..< ivt!!.entrySize) {
-            val p = ivtStart.add(i * 4)
-            try {
-                // All conflict data in ivt is invalid, eliminate them
-                DataUtilities.createData(
-                    program, p, PointerDataType.dataType, 4,
-                    DataUtilities.ClearDataMode.CLEAR_ALL_CONFLICT_DATA
-                )
-            } catch (e: Exception) {
-                logger.warn("Failed to apply interrupt vector table: ${e.message}")
-            }
-        }
-
-        // Move the memory and define more functions that could be ignored before the base address is confirmed
+        val ownTx = prog.currentTransactionInfo == null
+        val tx = if (ownTx) prog.startTransaction("ARMBaseFinder.applyBase") else -1
+        var success = false
         try {
-            MemoryUtil.moveAllBlocksInOffset(prog.memory, baseAddress!!.offset)
-            restoreFunctionsByReference()
-        } catch (e: Exception) {
-            logger.error("Failed to move block: ")
-            logger.error(e.message)
-            return false
-        }
+            // The start address of ivt is the value before memory movement, set ivt entries
+            // into pointers
+            val ivtStart = table.start
+            table.start = table.start.add(shift)
 
-        // If entry point does not define any function, define it
-        prog.listing.getFunctionAt(entryPoint) ?: run {
-            DisasmHelper(prog).disasmFunction(entryPoint!!, monitor = taskGlobalMonitor) ?: run {
-                logger.warn("Failed to define entry point function")
+            for (i in 0..<table.entrySize) {
+                val p = ivtStart.add(i * 4)
+                try {
+                    DataUtilities.createData(
+                        program, p, PointerDataType.dataType, 4,
+                        DataUtilities.ClearDataMode.CLEAR_ALL_CONFLICT_DATA
+                    )
+                } catch (e: Exception) {
+                    logger.warn("Failed to apply interrupt vector table: ${e.message}")
+                }
             }
-        }
 
-        return true
+            // Move the memory and define more functions that could be ignored before the base
+            // address is confirmed
+            MemoryUtil.moveAllBlocksInOffset(prog.memory, shift)
+            restoreFunctionsByReference()
+
+            // If the entry point does not define any function, define it
+            prog.listing.getFunctionAt(entry) ?: run {
+                DisasmHelper(prog).disasmFunction(entry, monitor = taskGlobalMonitor) ?: run {
+                    logger.warn("Failed to define entry point function")
+                }
+            }
+            success = true
+        } catch (e: Exception) {
+            logger.error("Failed to move block: ${e.message}")
+        } finally {
+            if (ownTx) prog.endTransaction(tx, success)
+        }
+        return success
     }
 
+    /**
+     * Define functions for code targets that only became reachable after the base was applied.
+     * Walking references avoids querying the reference manager for every byte of memory.
+     */
     private fun restoreFunctionsByReference() {
-        prog.memory.getAddresses(true).forEach {
-            if (api.getInstructionContaining(it) != null)
-                return@forEach
-            // Find if there is call generated by dead address reference, and define them as functions
-            if (prog.referenceManager.getReferencesTo(it).any{ ref -> ref.isValidCodeTarget() }) {
-                logger.info("Found possible function start: ${it.addressSpace.name}:${it.offset.toString(16)}")
-                DisasmHelper(prog).disasmFunction(it, monitor = taskGlobalMonitor)
-            }
+        val rm = prog.referenceManager
+        val candidates = LinkedHashSet<Address>()
+        val refs = rm.getReferenceIterator(prog.memory.minAddress)
+        while (refs.hasNext()) {
+            val ref = refs.next()
+            if (!ref.isValidCodeTarget()) continue
+            val to = ref.toAddress
+            if (!prog.memory.contains(to)) continue
+            if (prog.listing.getInstructionContaining(to) != null) continue
+            if (prog.listing.getFunctionContaining(to) != null) continue
+            candidates.add(to)
+        }
+        for (addr in candidates) {
+            // Creating code invalidates nothing we are still iterating, we collected first.
+            if (prog.listing.getInstructionContaining(addr) != null) continue
+            logger.info("Found possible function start: ${addr.addressSpace.name}:${addr.offset.toString(16)}")
+            DisasmHelper(prog).disasmFunction(addr, monitor = taskGlobalMonitor)
         }
     }
 
@@ -480,53 +558,72 @@ class ARMBaseFinder(
 
         // If we got timeout, then use file header as IVT (if file header seems a valid one)
         logger.warn("Trying to check header as IVT...")
-        ivt = fromAddress(prog, prog.memory.minAddress)
-        val matcher = BaseMatcher(ivt ?: run {
+        val headerIvt = fromAddress(prog, prog.memory.minAddress)
+        if (headerIvt == null) {
             logger.error("Analysis failed")
             updateFailureResult()
             failureSign = FAILED
             return
-        }, TreeSet(TreeSet(prog.allFunctionStarts()).map { it.offset }), prog, null)
+        }
+        ivt = headerIvt
+        val matcher = BaseMatcher(headerIvt, TreeSet(prog.allFunctionStarts().map { it.offset }), prog, null)
 
         val headerResult = matcher.matchPossibleResult()
-        headerResult ?. let {
+        if (headerResult != null && headerResult.isNotEmpty()) {
             logger.warn("The header looks like an IVT, use it")
             baseAddress = api.toAddr(headerResult.first().offset)
-            entryPoint = ivt!!.entryPoint
-            applyBase()
-            logger.info(String.format("Analyse result for %s:", usingFile.name))
-            logger.info(toPrettyString())
-            updateSuccessResult()
-        } ?: run {
-            logger.error("Analysis failed")
-            updateFailureResult()
-            failureSign = FAILED
+            entryPoint = headerIvt.entryPoint
+            if (applyBase()) {
+                logger.info("Analyse result for ${prog.name}:")
+                logger.info(toPrettyString())
+                updateSuccessResult()
+                return
+            }
         }
+        logger.error("Analysis failed")
+        updateFailureResult()
+        failureSign = FAILED
     }
 
     @Throws(NotFoundException::class)
     private suspend fun updateSuccessResult() {
-        updateData(mapOf(
-            "base_address" to (baseAddress?.offset
-                ?: throw NotFoundException("Failed to get base address")),
-            "entry_point" to (entryPoint?.offset
-              ?: throw NotFoundException("Failed to get entry point")),
-            "ivt_start" to ivt!!.start.offset
-        ))
+        val base = baseAddress?.offset ?: throw NotFoundException("Failed to get base address")
+        val entry = entryPoint?.offset ?: throw NotFoundException("Failed to get entry point")
+        val table = ivt ?: throw NotFoundException("Failed to get interrupt vector table")
+        val msp = table.masterStackPointer ?: throw NotFoundException("Failed to get initial stack pointer")
+
+        updateData(
+            mapOf(
+                "base_address" to base.toInt(),
+                "entry_point" to entry.toInt(),
+                "ivt_start" to table.start.offset.toInt(),
+                "emulation_score" to emulationScore
+            )
+        )
 
         coroutineScope {
-            setTaskData("load_metadata", BasicLoadMetadata(
-                    baseAddress!!,
-                    entryPoint!!,
-                    initialSP = api.toAddr(ivt!!.masterStackPointer!!)
-                )
+            setTaskData(
+                "load_metadata",
+                BasicLoadMetadata(baseAddress!!, entryPoint!!, initialSP = api.toAddr(msp))
             )
-            setTaskData("ivt", ivt)
+            setTaskData("ivt", table)
         }
     }
 
     private fun updateFailureResult() {
         updateErr("No valid base and entry found")
+    }
+
+    override fun result(): Map<String, Any?>? {
+        val base = baseAddress ?: return null
+        val entry = entryPoint ?: return null
+        val table = ivt ?: return null
+        return mapOf(
+            "base_address" to base.offset.toInt(),
+            "entry_point" to entry.offset.toInt(),
+            "ivt_start" to table.start.offset.toInt(),
+            "emulation_score" to emulationScore
+        )
     }
 
     override fun close() {
@@ -545,5 +642,9 @@ class ARMBaseFinder(
         const val ABF_MATCH_RESULT_COUNT: Int = 3
 
         const val TOTAL_EXECUTION_THRESHOLD = 50000L
+
+        /** Below this instruction count the probe score is penalised (unchanged behaviour). */
+        const val MIN_INSTRUCTIONS_FOR_FULL_SCORE = 50000
+        const val SCORE_PENALTY = 50
     }
 }

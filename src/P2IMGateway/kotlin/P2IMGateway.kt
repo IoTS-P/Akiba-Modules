@@ -55,7 +55,7 @@ class P2IMGateway(
             failureSign = FAILED
             return
         }
-        val originalPath = Path.of(mainConf.binariesRoot, elfPathStr)
+        val elfPath = Path.of(mainConf.binariesRoot, elfPathStr)
 
         val rootDir = Path.of(mainConf.binariesRoot, conf.projectRoot, id.toString())
         if (!rootDir.exists()) {
@@ -95,7 +95,7 @@ class P2IMGateway(
 
         val fwName = "fw_${id}"
         val elfTargetPath = rootDir.resolve("$fwName.elf")
-        originalPath.copyTo(elfTargetPath, overwrite = true)
+        elfPath.copyTo(elfTargetPath, overwrite = true)
 
         val seedSource = Path.of(conf.p2imRoot, "fuzzing", "templates", "seeds")
         val seedDest = rootDir.resolve("inputs")

@@ -99,10 +99,11 @@ class FirmRCA (
 
         // If the firmware is not copied into the project, copy it
         if (prog.executableFormat != "Executable and Linking Format (ELF)") {
-            val firmwareName = Path.of(getMetadata().originalPath).fileName.toString()
+            val usingPath = usingFile.toPath()
+            val firmwareName = usingPath.fileName.toString()
             firmwareInProject = fuzzwareProjectRoot.parent.resolve(firmwareName)
             if (firmwareInProject.notExists())
-                Path.of(getMetadata().originalPath).copyTo(firmwareInProject)
+                usingPath.copyTo(firmwareInProject)
         } else
             firmwareInProject = fuzzwareProjectRoot.parent.resolve("parsedELF.bin")
 

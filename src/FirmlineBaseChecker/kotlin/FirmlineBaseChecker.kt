@@ -171,7 +171,7 @@ class FirmlineBaseChecker (
             return false
         }
         emulator.go()
-        logger.info("Emulation valid: ${emulator.startupInfoValid} for ${getMetadata().originalPath}")
+        logger.info("Emulation valid: ${emulator.startupInfoValid} for ${usingFile.name}")
         return emulator.startupInfoValid
     }
 

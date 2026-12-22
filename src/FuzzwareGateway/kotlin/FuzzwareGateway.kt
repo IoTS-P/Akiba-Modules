@@ -162,15 +162,15 @@ class FuzzwareGateway (
 
         logger.info("Generating fuzzware config...")
 
-        // Directly use original binary file (sometimes trimmed)
-        val originalPath = Path.of(getMetadata().originalPath)
-        originalPath.copyTo(rootDir.resolve(originalPath.fileName), overwrite = true)
+        // Directly use the stored binary; its path is stable even when the original import moved.
+        val usingPath = usingFile.toPath()
+        usingPath.copyTo(rootDir.resolve(usingPath.fileName), overwrite = true)
         configPath.writeText(String.format(
             configTemplate,
             baseAddress,
-            if(forHoedur) originalPath.fileName else originalPath.absolutePathString(),
+            if(forHoedur) usingPath.fileName else usingPath.absolutePathString(),
             0L,
-            originalPath.fileSize(),
+            usingPath.fileSize(),
             allFunctions.map {"  0x${it.key.toString(16)}: ${it.value}" }.joinToString("\n")
         ))
 
@@ -247,7 +247,7 @@ class FuzzwareGateway (
         tempBinFile.writeText("")
 
         var bytesWritten: Long = 0
-        val elfBytes = File(getMetadata().originalPath).readBytes()
+        val elfBytes = usingFile.readBytes()
         var yamlConfig = ""
 
         // Sort out all parts, initialized or uninitialized

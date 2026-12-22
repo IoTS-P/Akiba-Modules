@@ -10,6 +10,11 @@ import org.iotsplab.akiba.process.ARMBaseFinder
 import java.util.*
 import kotlin.math.abs
 
+/**
+ * A candidate ARM Cortex-M interrupt vector table found in the image.
+ *
+ * Vector words are read as unsigned 32-bit values; the Thumb bit is cleared only when set.
+ */
 class ArmcmIVT private constructor(address: Address, entrySize: Long) {
     var start: Address = address
     var entrySize: Long = 0
@@ -39,19 +44,24 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
         }
 
     val masterStackPointer: Long?
-        get() = program?.memory?.getInt(start)?.toLong()?.shr(1)?.shl(1)
-            ?: run {
-                require(false) { "Program required to get masterStackPointer" }
-                return null
+        get() {
+            val prog = program ?: return null
+            return try {
+                clearThumbBit(readWord(prog, start))
+            } catch (_: MemoryAccessException) {
+                null
             }
+        }
 
-    @get:Throws(MemoryAccessException::class)
     val entryPoint: Address?
         get() {
-            return api!!.toAddr(
-                program!!.memory
-                    .getInt(start.add((4 * IVT_IDX_RESET).toLong())) - 1
-            )
+            val prog = program ?: return null
+            val api = api ?: FlatProgramAPI(prog)
+            return try {
+                api.toAddr(clearThumbBit(readWord(prog, start.add(4 * IVT_IDX_RESET.toLong()))))
+            } catch (_: MemoryAccessException) {
+                null
+            }
         }
 
     override fun toString(): String {
@@ -75,19 +85,23 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
     fun getLastMatchOffset(result: Map<Long?, Int?>) {
         minSize = entries.map { (offset, value) ->
             if (result.containsKey(value)) offset else -1
-        } .filter { it != -1 } .maxOrNull() ?: entrySize.toInt()
+        }.filter { it != -1 }.maxOrNull() ?: (entrySize * 4).toInt()
     }
 
+    /**
+     * Trim the table to the last entry that matched a defined function.
+     * `minSize` stays in sync because AddressSpaceAnalyzer compares it with the copied section.
+     */
     fun adjustWithMatchResult(result: Map<Long?, Int?>, program: Program? = null) {
         val prog = program ?: this.program
         check(prog != null) { "Program required to adjust" }
 
-        entries.toList().sortedBy { (off, _) -> off }.reversed().forEach { (offset, value) ->
+        for ((offset, value) in entries.toList().sortedByDescending { it.first }) {
             if ((result[value] ?: ARMBaseFinder.ABF_MATCH_FAILED) == ARMBaseFinder.ABF_MATCH_FAILED) {
                 entries.remove(offset)
-                entrySize--
             } else {
                 entrySize = offset / 4L + 1
+                minSize = (entrySize * 4).toInt()
                 return
             }
         }
@@ -102,13 +116,13 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
                 Entry Size: ${entrySize}${System.lineSeparator()}
                 Byte Size: 0x${(entrySize * 4).toString(16)}
                 Valid entries: ${entries.size}:
-            
+
         """.trimIndent()
 
         var indentCounter = 0
         val matchTypeCounter = IntArray(ARMBaseFinder.ABF_MATCH_RESULT_COUNT)
         entries.forEach { (offset, value) ->
-            if (indentCounter % 5 == 0)     s += "\t\t"
+            if (indentCounter % 5 == 0) s += "\t\t"
             var sign = "?"
             if (result.containsKey(value)) {
                 when (result[value]) {
@@ -119,7 +133,7 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
                 matchTypeCounter[result[value]!!]++
             }
             s += "(0x${offset.toString(16)})0x${value.toString(16)}(${sign}) "
-            if (indentCounter % 5 == 4)     s += System.lineSeparator()
+            if (indentCounter % 5 == 4) s += System.lineSeparator()
             indentCounter++
         }
 
@@ -129,7 +143,7 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
             Success: ${matchTypeCounter[ARMBaseFinder.ABF_MATCH_SUCCESS]}
             Failed: ${matchTypeCounter[ARMBaseFinder.ABF_MATCH_FAILED]}
             In function but not function start: ${matchTypeCounter[ARMBaseFinder.ABF_MATCH_IN_FUNC]}
-            
+
         """.trimIndent()
 
         return s
@@ -143,7 +157,19 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
         const val IVT_DEFAULT_MAIN_HWORD_RATIO: Double = 0.8
 
         const val IVT_IDX_RESET: Int = 1
-        val reservedOffsets: List<Long> = listOf(7*4, 8*4, 9*4, 10*4, 13*4)
+        val reservedOffsets: List<Long> = listOf(7 * 4L, 8 * 4L, 9 * 4L, 10 * 4L, 13 * 4L)
+
+        /** Read one 32 bit vector word as an unsigned value (0 .. 0xFFFFFFFF). */
+        @JvmStatic
+        fun readWord(program: Program, address: Address): Long =
+            program.memory.getInt(address).toLong() and 0xFFFF_FFFFL
+
+        /**
+         * Clear the ARM Thumb bit (bit 0) of a code pointer only when it is set.
+         * An image may already store a cleared address; subtracting 1 would point before it.
+         */
+        @JvmStatic
+        fun clearThumbBit(value: Long): Long = if (value and 1L == 1L) value xor 1L else value
 
         @JvmStatic
         fun fromAddress(
@@ -159,8 +185,8 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
             ivt.program = program
             ivt.api = FlatProgramAPI(program)
 
-            // Record the value of higher 2 bytes of possible entries,
-            // given that function entries has equal or similar value of higher 2 bytes.
+            // Record the value of the higher 2 bytes of possible entries,
+            // given that function entries have an equal or similar value there.
             val recordedHword = TreeMap<Long, Int>()
 
             var nextAddr = address
@@ -171,10 +197,10 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
                 val data = program.listing.getDataContaining(nextAddr)
                 if (data != null && data.dataType.isEquivalent(StringDataType.dataType)) break
 
-                var nextVal: Int
+                val nextVal: Long
                 // If memory not mapped, stop iteration
                 try {
-                    nextVal = program.memory.getInt(nextAddr)
+                    nextVal = readWord(program, nextAddr)
                 } catch (_: MemoryAccessException) {
                     break
                 }
@@ -184,31 +210,32 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
                     return null
 
                 // skip possible null pointer
-                if (nextVal == 0 || nextVal == -0x1) {
+                if (nextVal == 0L || nextVal == 0xFFFF_FFFFL) {
                     // null pointer cannot be the first entry of interrupt vector table
                     if (nextAddr == address) {
                         return null
                     }
                     nextAddr = nextAddr.add(4)
                     ++ivt.entrySize
+                    if (ivt.entrySize >= maxSize) break
                     continue
                 } else if (reservedOffsets.contains(nextAddr.subtract(address)))
                     ivt.reservedEntriesEmpty = false
 
                 // check the range and add the pointer into entry list
                 var loopOver = false
-                val hw = recordedHword.keys.firstOrNull {
-                    v: Long -> abs((v - (nextVal shr 16)).toDouble()) < maxRangeBias }
-                hw ?. let {
+                val hword = nextVal ushr 16
+                val hw = recordedHword.keys.firstOrNull { v: Long -> abs((v - hword).toDouble()) < maxRangeBias }
+                if (hw != null) {
                     recordedHword[hw] = recordedHword[hw]!! + 1
-                } ?: run {
-                    if (recordedHword.size < maxRangeCount) recordedHword.put((nextVal shr 16).toLong(), 1)
+                } else {
+                    if (recordedHword.size < maxRangeCount) recordedHword[hword] = 1
                     else loopOver = true
                 }
                 if (loopOver)
                     break
 
-                ivt.entries[nextAddr.subtract(address).toInt()] = ((nextVal shr 1) shl 1).toLong() // clear LSB
+                ivt.entries[nextAddr.subtract(address).toInt()] = clearThumbBit(nextVal)
 
                 // goto next address and update the table size
                 nextAddr = nextAddr.add(4)
@@ -219,22 +246,31 @@ class ArmcmIVT private constructor(address: Address, entrySize: Long) {
             }
 
             if (ivt.entries.size < minValueIncluded) return null
-            // if (recordedHword.values.none { it * 1.0 / ivt.entries.size > IVT_DEFAULT_MAIN_HWORD_RATIO }) return null
             return ivt
         }
 
+        /**
+         * Build a table from already defined pointer data starting at [start].
+         * The address advances per entry and stops at the first non-pointer.
+         */
         @JvmStatic
         fun fromDefined(program: Program, start: Address): ArmcmIVT? {
             val ivt = ArmcmIVT(start, 0)
             ivt.api = FlatProgramAPI(program)
             ivt.program = program
+            var addr = start
             var idx = 0
             while (true) {
-                val data = program.listing.getDataAt(start)
-                if (data != null && data.dataType.isEquivalent(PointerDataType.dataType) && data.length == 4) {
-                    ivt.entries[idx * 4] = program.memory.getInt(data.address).toLong()
-                    idx++
-                } else break
+                val data = program.listing.getDataAt(addr) ?: break
+                if (!data.dataType.isEquivalent(PointerDataType.dataType) || data.length != 4) break
+                val value = try {
+                    readWord(program, addr)
+                } catch (_: MemoryAccessException) {
+                    break
+                }
+                ivt.entries[idx * 4] = clearThumbBit(value)
+                idx++
+                addr = addr.add(4)
             }
             ivt.entrySize = idx.toLong()
             return ivt

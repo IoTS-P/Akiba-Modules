@@ -125,15 +125,15 @@ class FirmlineOnFuzzware (
 
         logger.info("Generating fuzzware config...")
 
-        // Directly use original binary file (sometimes trimmed)
-        val originalPath = usingFile.toPath()
-        usingFile.toPath().copyTo(rootDir.resolve("$id.bin"), overwrite = true)
+        // Directly use the stored binary.
+        val usingPath = usingFile.toPath()
+        usingPath.copyTo(rootDir.resolve("$id.bin"), overwrite = true)
         configPath.writeText(String.format(
             configTemplate,
             baseAddress,
-            if(forHoedur) originalPath.fileName else originalPath.absolutePathString(),
+            if(forHoedur) usingPath.fileName else usingPath.absolutePathString(),
             ivtStart - baseAddress,
-            originalPath.fileSize(),
+            usingPath.fileSize(),
             allFunctions.map {"  0x${it.key.toString(16)}: ${it.value}" }.joinToString("\n")
         ))
 

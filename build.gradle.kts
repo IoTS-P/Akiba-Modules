@@ -103,7 +103,7 @@ val localModules = listOf(         // Register module metadata here: authors, ve
         moduleName = "ARMBaseFinder",
         mainClassPath = "org.iotsplab.akiba.process.ARMBaseFinder",
         authors = listOf("Hornos3"),
-        version = "1.3",
+        version = "1.4",
         briefDescription = "Find the base address of firmware files"
     ),
     ModuleMetadata(

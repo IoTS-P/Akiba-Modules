@@ -50,16 +50,9 @@ class AkibaArch(
             fail("This program has no binary bound to it, so there is no file to read a header from. Import the binary from Files to bind one.")
             return
         }
-        val metadata = try {
-            dbClient.getMetadata(id.toLong())
-        } catch (e: Exception) {
-            fail("Cannot read metadata of binary #$id: ${e.message}")
-            return
-        }
-
         val path = resolvePath()
         if (path == null) {
-            fail("Binary #$id has no file on disk (originalPath=${metadata.originalPath})")
+            fail("Binary #$id has no stored file on disk")
             return
         }
 
