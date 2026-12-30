@@ -107,6 +107,27 @@ val localModules = listOf(         // Register module metadata here: authors, ve
         briefDescription = "Find the base address of firmware files"
     ),
     ModuleMetadata(
+        moduleName = "ArmBaseLocator",
+        mainClassPath = "org.iotsplab.akiba.process.ArmBaseLocator",
+        authors = listOf("Akiba"),
+        version = "3.1",
+        briefDescription = "Read-only ARM Cortex-M load-base and reset-entry locator"
+    ),
+    ModuleMetadata(
+        moduleName = "MCUFirmwareBaseLocator",
+        mainClassPath = "org.iotsplab.akiba.process.MCUFirmwareBaseLocator",
+        authors = listOf("Akiba"),
+        version = "1.7",
+        briefDescription = "Read-only base and entry locator for multi-architecture MCU firmware"
+    ),
+    ModuleMetadata(
+        moduleName = "VendorMcuIdentifier",
+        mainClassPath = "org.iotsplab.akiba.process.VendorMcuIdentifier",
+        authors = listOf("Akiba"),
+        version = "1.4",
+        briefDescription = "Identify ISA, vendor and MCU model from raw firmware bytes"
+    ),
+    ModuleMetadata(
         moduleName = "ConvertFirmToELF",
         mainClassPath = "org.iotsplab.akiba.process.ConvertFirmToELF",
         authors = listOf("Hornos3"),
@@ -249,9 +270,9 @@ val localModules = listOf(         // Register module metadata here: authors, ve
     ModuleMetadata(
         moduleName = "FunctionFinder",
         mainClassPath = "org.iotsplab.akiba.process.FunctionFinder",
-        authors = listOf("Hornos3"),
-        version = "1.2",
-        briefDescription = "Find and define functions that may be missed by Ghidra auto-analysis processes"
+        authors = listOf("Akiba"),
+        version = "1.10",
+        briefDescription = "Architecture-agnostic recovery of functions missed by Ghidra auto-analysis"
     ),
     ModuleMetadata(
         moduleName = "FuzzwareEmu",
@@ -407,7 +428,6 @@ val moduleDeps: Map<String, List<String>> = mapOf(
     "MultiFuzzAdmissionTest" to listOf("FuzzwareGateway"),
     "AidFuzzerAdmissionTest" to listOf("FuzzwareGateway"),
     "P2IMRunner" to listOf("P2IMGateway"),
-    "FunctionFinder" to listOf("ARMBaseFinder"),
     "FuzzwareEmu" to listOf("FuzzwareGateway"),
     "FuzzwareGateway" to listOf("ARMBaseFinder"),
     "FuzzwarePipeline" to listOf("FuzzwareGateway"),

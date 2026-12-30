@@ -8,6 +8,10 @@
 
 Finds the base address of firmware through string address matching.
 
+> **Legacy (decompiler/Python path).** `MCUFirmwareBaseLocator` contains a byte-level string
+> reference strategy that needs neither the decompiler nor Python and is read-only. This module
+> is kept for pipelines that rely on its scalar-clustering output or its automatic base move.
+
 ### Configuration File
 
 Configuration file class: `org.iotsplab.akiba.process.StringBaseFinderConfig`

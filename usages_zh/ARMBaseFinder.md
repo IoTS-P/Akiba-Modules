@@ -8,6 +8,10 @@
 
 尝试确定一个 ARM Cortex 系列固件的基地址、入口地址、中断向量表地址。
 
+> **旧版路径（会修改 program）。** 新流水线优先使用 `MCUFirmwareBaseLocator` 做多架构定位，
+> ARM Cortex-M 可用只读的 `ArmBaseLocator` 精化。新模块只返回定位结果，不移动内存块；本模块
+> 保留给依赖它实际应用基址以及 `arm_base_finder_results.*` 任务数据的既有流水线。
+
 ## 数据与模块交互
 
 ### 临时数据

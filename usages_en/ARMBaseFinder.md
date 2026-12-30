@@ -8,6 +8,11 @@
 
 Attempts to determine the base address, entry point, and interrupt vector table address of an ARM Cortex series firmware.
 
+> **Legacy (mutating path).** Prefer `MCUFirmwareBaseLocator` for multi-architecture locating and
+> `ArmBaseLocator` for the read-only ARM Cortex-M refinement. Those modules return the finding
+> without moving memory blocks; this module is kept for existing pipelines that rely on it
+> applying the base and on `arm_base_finder_results.*` task data.
+
 ## Data and Module Interactions
 
 ### Temporary Data

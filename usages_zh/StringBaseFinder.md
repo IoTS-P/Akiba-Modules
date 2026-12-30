@@ -8,6 +8,9 @@
 
 通过字符串地址匹配寻找固件的基地址
 
+> **旧版路径（反编译 + Python）。** `MCUFirmwareBaseLocator` 内置字节级字符串引用策略，既不
+> 需要反编译器也不依赖 Python，且只读。本模块保留给依赖其标量聚类结果或自动移动基址的既有流水线。
+
 ### 配置文件
 
 配置文件类：`org.iotsplab.akiba.process.StringBaseFinderConfig`
